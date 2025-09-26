@@ -1,0 +1,91 @@
+# import necessary libraries
+import chromadb
+from sentence_transformers import SentenceTransformer
+import os
+from preprocessing import chunk_texts, preprocess_texts
+## _____________________________________________________________________________________________________________
+# connect to chroma persistent database in the given directory
+chroma_client = chromadb.PersistentClient(path="./chroma_db")
+# fetch existing collection or create new
+collection = chroma_client.get_or_create_collection(name="documents")
+# loads language model for the embeddings
+model = SentenceTransformer("/Users/anne/PycharmProjects/local_ai/models/sentence-transformers/all-MiniLM-L6-v2")
+
+## _____________________________________________________________________________________________________________
+# function that adds new docs to the database
+def index_documents(docs):
+    for doc in docs:
+        print(f"indexing: {doc['path']}")
+        # use path as id
+        #doc_id = doc["path"]
+        chunks = chunk_texts(preprocess_texts(doc['content']))
+
+        for i, chunk in enumerate(chunks):
+            chunk_id = f"{doc['path']}#chunk_{i}"
+            embedding = model.encode(chunk, normalize_embeddings=True)
+
+            collection.add(
+                documents=[chunk],
+                metadatas=[{
+                    "path": doc["path"],
+                    "chunk_index": i,
+                    "last_modified": doc["last_modified"]
+                }],
+                ids=[chunk_id],
+                embeddings=[embedding]
+            )
+
+
+    print(f"total docs in collection: {len(collection.get()['documents'])}")
+    #return embedding, collection
+
+
+# ------------------------------------------------------------------------
+# function to delete doc from database based on its path
+def delete_doc_path(path):
+    collection.delete(ids=[path])
+
+# ------------------------------------------------------------------------
+# returns list of all documented paths of the database
+def list_paths():
+    return [m["path"] for m in collection.get()["metadatas"]]
+
+## _____________________________________________________________________________________________________________
+# function to update the database
+def update_docs(docs):
+    # docs already being in the db
+    existing_paths = set(list_paths())
+    # current docs existing
+    new_paths = set(doc["path"] for doc in docs)
+
+    # newly added docs
+    new_docs = [doc for doc in docs if doc["path"] not in existing_paths]
+    # removed docs
+    to_delete = list(existing_paths - new_paths)
+    # update
+    to_update = [doc for doc in docs if doc["path"] in existing_paths]
+    print(f"new docs: {len(new_docs)}")
+    print(f"docs to delete: {len(to_delete)}")
+    print(f"docs to update: {len(to_update)}")
+
+    for path in to_delete:
+        delete_doc_path(path)
+
+    for doc in to_update:
+        # delete old version
+        delete_doc_path(doc["path"])
+        # create new version
+        index_documents([doc])
+    # insert new docs
+    index_documents(new_docs)
+    print("update complete!")
+    return
+
+
+## _____________________________________________________________________________________________________________
+if __name__ == '__main__':
+    from scanner import scan_directory
+    BASE_PATH = os.environ.get("DOC_BASE_PATH", "/Users/anne/Documents/")
+    docs = scan_directory(BASE_PATH)
+    print(len(docs))
+    index_documents(docs)
